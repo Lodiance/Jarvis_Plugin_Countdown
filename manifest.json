@@ -1,0 +1,54 @@
+{
+  "id": "countdown",
+  "version": "0.1.0",
+  "spec": "0.9",
+  "permissions": { "network": false, "secrets": [], "wiki": false },
+  "setup": { "settings": "countdown.settings" },
+  "cards": [
+    { "id": "days", "title": "倒數日", "ttl": 300, "size": { "default": [4, 4], "min": [3, 3] } }
+  ],
+  "tools": [
+    {
+      "name": "countdown.add", "title": "新增倒數日", "risk": "internal",
+      "description": "新增一個倒數日。title 是名稱（最多 40 字），date 是日期，格式 YYYY-MM-DD，兩個都必填。使用者說「下週五」這類相對日期時，先換算成日期。回傳新的 id 和還有幾天",
+      "input": { "title": "string", "date": "string" },
+      "examples": [{ "title": "跨年", "date": "2099-12-31" }, { "title": "開學", "date": "2020-09-01" }]
+    },
+    {
+      "name": "countdown.list", "title": "查詢倒數日", "risk": "read",
+      "description": "列出倒數日和各還有幾天，最近的在前面，已經過去的排最後。query 選填，只列名稱含有這些字的。days_left 是還有幾天：0 是今天，負數是已經過了幾天。not_listed 是太多而沒列出的筆數，不是 0 時用 query 縮小範圍。修改或刪除前先用它查 id",
+      "input": { "query": "string" },
+      "examples": [{}, { "query": "跨年" }]
+    },
+    {
+      "name": "countdown.form", "title": "打開倒數日表單", "risk": "read",
+      "description": "卡片按鈕用的：在畫面上打開新增或修改的表單。對話中不要用，請直接用 countdown.add、countdown.update、countdown.remove",
+      "input": { "id": "string" },
+      "examples": [{}, { "id": "d1" }]
+    },
+    {
+      "name": "countdown.update", "title": "修改倒數日", "risk": "internal",
+      "description": "修改一個倒數日的名稱或日期。id 必填，先用 countdown.list 查。title 是新名稱、date 是新日期（YYYY-MM-DD），只給要改的，不改的不要傳。current_title 請填它現在的名稱，讓使用者確認時看得懂改的是哪一個",
+      "input": { "id": "string", "current_title": "string", "title": "string", "date": "string" },
+      "examples": [{ "id": "d1", "current_title": "跨年", "date": "2098-12-31" }]
+    },
+    {
+      "name": "countdown.remove", "title": "刪除倒數日", "risk": "internal",
+      "description": "刪除一個倒數日，刪了不能復原。id 必填，先用 countdown.list 查。title 請填它的名稱，讓使用者確認時看得懂刪的是哪一個",
+      "input": { "id": "string", "title": "string" },
+      "examples": [{ "id": "d2", "title": "開學" }]
+    },
+    {
+      "name": "countdown.settings", "title": "倒數日設定", "risk": "read",
+      "description": "查詢倒數日用哪個時區決定「今天」，並在畫面上打開設定表單",
+      "input": {},
+      "examples": [{}]
+    },
+    {
+      "name": "countdown.set_timezone", "title": "設定倒數日時區", "risk": "internal",
+      "description": "設定倒數日用哪個時區決定「今天」。timezone 是時區名稱，例如 Asia/Taipei、America/New_York",
+      "input": { "timezone": "string" },
+      "examples": [{ "timezone": "Asia/Taipei" }]
+    }
+  ]
+}

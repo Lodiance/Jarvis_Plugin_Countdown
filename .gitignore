@@ -1,0 +1,20 @@
+# written on the nas by the Jarvis install script, never committed
+data/
+.plugin-key
+node_modules/
+# the SDK, and what its preview keeps
+.jarvis-sdk/
+.data/
+
+# --- llm-wiki-scaffold ---
+spec/.session-log
+.claude/settings.local.json
+.claude/*.local.json
+
+# --- Obsidian 殘留（若 vault 曾被連進來） ---
+.obsidian/
+.trash/
+
+# --- 含本機 vault 路徑，不公開 ---
+/CLAUDE.md
+/spec/README.md
