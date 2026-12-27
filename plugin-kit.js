@@ -1,4 +1,4 @@
-// Jarvis plugin kit, spec 0.7 (spec/plugin-spec.md). Copy this file into your plugin folder; do not edit the copy.
+// Jarvis plugin kit, spec 0.9 (spec/plugin-spec.md). Copy this file into your plugin folder; do not edit the copy.
 // The canonical version lives in the Jarvis repo at plugin-kit/plugin-kit.js, and its tests check that the
 // example plugins carry an identical copy.
 //
@@ -11,7 +11,13 @@ import http from 'node:http';
 
 // The plugin spec this copy of the kit was written for. `npm run plugin:check` compares a plugin's copy with
 // the host's and names both versions when they differ.
-export const KIT_SPEC = '0.7';
+export const KIT_SPEC = '0.9';
+
+// Handlers: cards[id](secrets, context), tools[name](input, secrets, context), setup(secrets, context).
+// context.timezone is where the user is, e.g. 'Asia/Taipei': the process itself runs in UTC on the nas. A Jarvis that
+// does not send it leaves the process's own zone.
+const OWN_ZONE = Intl.DateTimeFormat().resolvedOptions().timeZone;
+const contextOf = req => ({ timezone: String(req.headers['x-plugin-timezone'] || OWN_ZONE) });
 
 export function servePlugin({ manifest, cards = {}, tools = {}, setup }) {
   const key = process.env.PLUGIN_KEY;
@@ -28,24 +34,25 @@ export function servePlugin({ manifest, cards = {}, tools = {}, setup }) {
     let secrets = {};
     const secretsHeader = req.headers['x-plugin-secrets'];
     if (secretsHeader) { try { secrets = JSON.parse(Buffer.from(String(secretsHeader), 'base64url').toString('utf8')); } catch {} }
+    const context = contextOf(req);
     try {
       if (req.method === 'GET' && pathname === '/manifest') return send(res, 200, manifest);
       if (req.method === 'GET' && pathname === '/health') {
         if (!setup) return send(res, 200, { ok: true, version: manifest.version });
         let setupResult;
-        try { setupResult = await setup(secrets); } catch (e) { setupResult = { ok: false, error: e.message }; }
+        try { setupResult = await setup(secrets, context); } catch (e) { setupResult = { ok: false, error: e.message }; }
         return send(res, 200, { ok: true, version: manifest.version, setup: setupResult });
       }
       const card = /^\/cards\/([^/]+)$/.exec(pathname);
       if (req.method === 'GET' && card) {
         if (!cards[card[1]]) return send(res, 404, { error: 'no such card' });
-        return send(res, 200, await cards[card[1]](secrets));
+        return send(res, 200, await cards[card[1]](secrets, context));
       }
       if (mcp && pathname === manifest.mcp) {
         if (req.method !== 'POST') { res.writeHead(405, { allow: 'POST' }); return res.end(); }
         let raw = '';
         for await (const chunk of req) raw += chunk;
-        const [code, body] = await mcp(req.headers, raw, secrets);
+        const [code, body] = await mcp(req.headers, raw, secrets, context);
         return send(res, code, body);
       }
       const tool = /^\/tools\/([^/]+)$/.exec(pathname);
@@ -54,7 +61,7 @@ export function servePlugin({ manifest, cards = {}, tools = {}, setup }) {
         if (!tools[name]) return send(res, 404, { error: 'no such tool' });
         let raw = '';
         for await (const chunk of req) raw += chunk;
-        return send(res, 200, await tools[name](raw ? JSON.parse(raw) : {}, secrets));
+        return send(res, 200, await tools[name](raw ? JSON.parse(raw) : {}, secrets, context));
       }
       send(res, 404, { error: 'not found' });
     } catch (e) {
@@ -77,6 +84,12 @@ export function servePlugin({ manifest, cards = {}, tools = {}, setup }) {
 export const MCP_VERSION = '2026-07-28';
 const MCP_TYPES = { string: { type: 'string' }, number: { type: 'number' }, boolean: { type: 'boolean' }, 'string[]': { type: 'array', items: { type: 'string' } } };
 const TOOLS_TTL_MS = 300_000;
+// A manifest `input` as JSON Schema: a parameter is its type, or { type, required, description }.
+function mcpInput(input) {
+  const params = Object.entries(input ?? {}).map(([k, p]) => [k, p && typeof p === 'object' ? p : { type: p }]);
+  const required = params.filter(([, p]) => p.required === true).map(([k]) => k);
+  return { type: 'object', properties: Object.fromEntries(params.map(([k, p]) => [k, { ...MCP_TYPES[p.type], ...(p.description ? { description: p.description } : {}) }])), ...(required.length ? { required } : {}) };
+}
 
 // Mcp-Name arrives plain or as =?base64?…?=
 const decodeName = v => { const m = /^=\?base64\?(.*)\?=$/.exec(v ?? ''); return m ? Buffer.from(m[1], 'base64').toString('utf8') : v; };
@@ -90,14 +103,14 @@ function mcpServer(manifest, tools) {
   const list = declared.map(t => ({
     name: t.name.slice(prefix.length),
     description: t.description ?? t.name,
-    inputSchema: { type: 'object', properties: Object.fromEntries(Object.entries(t.input ?? {}).map(([k, type]) => [k, MCP_TYPES[type]])) },
+    inputSchema: mcpInput(t.input),
   }));
   const serverInfo = { name: manifest.id, version: manifest.version ?? '0.0.0' };
   const meta = extra => ({ ...extra, _meta: { 'io.modelcontextprotocol/serverInfo': serverInfo, ...extra?._meta } });
   const error = (status, id, code, message, data) => [status, { jsonrpc: '2.0', id: id ?? null, error: { code, message, ...(data ? { data } : {}) } }];
   const versionError = (id, requested) => error(400, id, -32022, 'Unsupported protocol version', { supported: [MCP_VERSION], requested: String(requested ?? '') });
 
-  return async (headers, raw, secrets) => {
+  return async (headers, raw, secrets, context) => {
     let msg;
     try { msg = JSON.parse(raw); } catch { return error(400, null, -32700, 'Parse error'); }
     if (!msg || msg.jsonrpc !== '2.0' || typeof msg.method !== 'string') return error(400, msg?.id, -32600, 'Invalid request');
@@ -123,7 +136,7 @@ function mcpServer(manifest, tools) {
     const handler = declared.some(t => t.name === prefix + params.name) ? tools[prefix + params.name] : null;
     if (!handler) return error(400, id, -32602, `Unknown tool: ${params.name}`);
     let out;
-    try { out = (await handler(params.arguments ?? {}, secrets)) ?? {}; } catch (e) {
+    try { out = (await handler(params.arguments ?? {}, secrets, context)) ?? {}; } catch (e) {
       return ok({ content: [{ type: 'text', text: e.message }], isError: true });
     }
     const { result = null, ...screen } = out;

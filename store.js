@@ -1,4 +1,5 @@
-// The countdown days and the time zone, in one JSON file under DATA_DIR.
+// The countdown days, in one JSON file under DATA_DIR. A file from 0.1.0 also has a `timezone`: no longer read, but kept
+// as it is, so that going back to 0.1.0 still finds it.
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -9,7 +10,7 @@ const FILE = path.join(process.env.DATA_DIR, 'countdown.json');
 export function load() {
   let text;
   try { text = fs.readFileSync(FILE, 'utf8'); } catch (e) {
-    if (e.code === 'ENOENT') return { timezone: null, next: 1, days: [] };
+    if (e.code === 'ENOENT') return { next: 1, days: [] };
     throw new Error('讀不到倒數日的資料，請再試一次');
   }
   try {

@@ -8,19 +8,6 @@ export function validDate(value) {
   return !Number.isNaN(ms) && new Date(ms).toISOString().slice(0, 10) === value; // 2026-02-30 would roll over
 }
 
-// Names only: an offset like +08:00 knows no summer time.
-export function validZone(zone) {
-  if (!/^[A-Za-z]/.test(zone)) return false;
-  try { return !!new Intl.DateTimeFormat('en-US', { timeZone: zone }); } catch { return false; }
-}
-
-// The host does not tell a plugin the user's zone. On a PC the process has the right one; the nas container runs in UTC,
-// which says nothing about the user, so assume Taiwan there until the settings form says otherwise.
-export function defaultZone() {
-  const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
-  return !zone || /^(Etc\/)?(UTC|GMT|UCT)$/.test(zone) ? 'Asia/Taipei' : zone;
-}
-
 export function today(zone, now = new Date()) {
   const p = Object.fromEntries(new Intl.DateTimeFormat('en-US', { timeZone: zone, year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(now).map(x => [x.type, x.value]));
   return `${p.year}-${p.month}-${p.day}`;

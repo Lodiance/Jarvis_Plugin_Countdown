@@ -9,16 +9,17 @@ import path from 'node:path';
 import http from 'node:http';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { today, daysBetween, weekday, validDate, validZone } from './dates.js';
+import { today, daysBetween, weekday, validDate } from './dates.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const manifest = JSON.parse(fs.readFileSync(path.join(here, 'manifest.json'), 'utf8'));
 const KEY = 'test-key';
-let proc, base, dataDir;
+const HOME = 'Asia/Taipei';
+let proc, base, dataDir, zone = HOME; // zone: where the user is, as the host says with every request
 
 const call = (route, body, key = KEY) => fetch(base + route, {
   method: body === undefined ? 'GET' : 'POST',
-  headers: { 'x-plugin-key': key, 'content-type': 'application/json' },
+  headers: { 'x-plugin-key': key, 'x-plugin-timezone': zone, 'content-type': 'application/json' },
   body: body === undefined ? undefined : JSON.stringify(body),
 });
 
@@ -48,7 +49,7 @@ async function tool(name, input) {
   const short = name.slice(manifest.id.length + 1);
   const r = await fetch(base + manifest.mcp, {
     method: 'POST',
-    headers: { 'x-plugin-key': KEY, 'content-type': 'application/json', accept: 'application/json, text/event-stream', 'mcp-protocol-version': MCP_VERSION, 'mcp-method': 'tools/call', 'mcp-name': short },
+    headers: { 'x-plugin-key': KEY, 'x-plugin-timezone': zone, 'content-type': 'application/json', accept: 'application/json, text/event-stream', 'mcp-protocol-version': MCP_VERSION, 'mcp-method': 'tools/call', 'mcp-name': short },
     body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: short, arguments: input, _meta: { 'io.modelcontextprotocol/protocolVersion': MCP_VERSION, 'io.modelcontextprotocol/clientCapabilities': {} } } }),
   });
   const { result, error } = await r.json();
@@ -70,10 +71,9 @@ const ok = async (name, input) => { const r = await tool(`countdown.${name}`, in
 const fails = async (name, input, why) => { const r = await tool(`countdown.${name}`, input); assert.equal(r.ok, false); assert.match(r.error, why); };
 const card = async () => (await (await call('/cards/days')).json()).view;
 const items = async () => (await card()).children.find(c => c.type === 'list').items;
-const zone = 'Asia/Taipei';
 const inDays = n => new Date(Date.parse(`${today(zone)}T00:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10);
 
-beforeEach(() => fs.writeFileSync(FILE(), JSON.stringify({ timezone: zone, next: 1, days: [] })));
+beforeEach(() => { zone = HOME; fs.writeFileSync(FILE(), JSON.stringify({ next: 1, days: [] })); });
 
 test('today depends on the time zone, not on the process', () => {
   const at = new Date('2026-12-31T16:30:00Z');
@@ -90,11 +90,9 @@ test('days are counted between dates, across years, leap days and summer time', 
   assert.equal(weekday('2026-12-27'), '日');
 });
 
-test('dates that do not exist and names that are no zone are refused', () => {
+test('dates that do not exist are refused', () => {
   for (const d of ['2026-02-30', '2027-02-29', '2026-13-01', '0202-01-01', '2026/01/01', '', '明天']) assert.equal(validDate(d), false, d);
   assert.ok(validDate('2028-02-29'));
-  for (const z of ['+08:00', 'Taipei', '']) assert.equal(validZone(z), false, z);
-  assert.ok(validZone('Asia/Taipei'));
 });
 
 test('works before anything was saved', async () => {
@@ -157,7 +155,6 @@ test('bad input is an error a person can read, and changes nothing', async () =>
   await fails('update', { id: 'd1', title: '' }, /名稱不能是空的/);
   await fails('update', { id: 'd9', title: 'x' }, /找不到/);
   await fails('remove', { title: '生日' }, /找不到/);
-  await fails('set_timezone', { timezone: '+08:00' }, /沒有這個時區/);
   assert.equal(fs.readFileSync(FILE(), 'utf8'), before);
 });
 
@@ -171,20 +168,38 @@ test('list finds by name, and says how many it left out when there are too many'
   for (let i = 1; i <= 100; i++) await ok('add', { title: `${i} `.padEnd(40, '字'), date: inDays(i) });
   await fails('add', { title: '第 101 個', date: inDays(1) }, /最多 100 個/);
   const { result } = await ok('list', {});
-  assert.ok(JSON.stringify(result).length < 8000);
+  assert.ok(JSON.stringify(result).length <= 3000);
   assert.ok(result.not_listed > 0);
   assert.equal(result.days.length + result.not_listed, 100);
   assert.equal((await ok('list', { query: '100 字' })).result.days[0].days_left, 100);
 });
 
-test('the time zone is kept and offered in the settings, also one that is not in the menu', async () => {
-  await ok('set_timezone', { timezone: 'America/Anchorage' });
-  const { result, view } = await ok('settings', {});
-  assert.equal(result.timezone, 'America/Anchorage');
-  assert.equal(result.today, today('America/Anchorage'));
-  const select = view.children.find(c => c.type === 'form').children[0];
-  assert.equal(select.value, 'America/Anchorage');
-  assert.ok(select.options.some(o => o.value === 'America/Anchorage'));
+// 25 hours apart, so at any moment these two are on different days.
+const EAST = 'Pacific/Kiritimati', WEST = 'Pacific/Pago_Pago';
+
+test('today is where the user is at each request, for the card and every tool that counts days', async () => {
+  zone = EAST;
+  const date = today(EAST), later = daysBetween(today(WEST), date);
+  assert.ok(later > 0);
+  assert.equal((await ok('add', { title: '到達', date })).result.added.days_left, 0);
+  const counted = async () => {
+    const { result } = await ok('list', {});
+    assert.deepEqual([result.timezone, result.today], [zone, today(zone)]);
+    return [(await items())[0].text.split('　')[0], result.days[0].days_left, (await ok('form', { id: 'd1' })).result.day.days_left,
+      (await ok('update', { id: 'd1', current_title: '到達', date })).result.updated.days_left];
+  };
+  assert.deepEqual(await counted(), ['就是今天', 0, 0, 0]);
+  zone = WEST; // the user has moved; nothing was restarted or saved
+  assert.deepEqual(await counted(), [`還有 ${later} 天`, later, later, later]);
+});
+
+test('a file from 0.1.0 still works: its time zone is not used, and is left for going back', async () => {
+  fs.writeFileSync(FILE(), JSON.stringify({ timezone: WEST, next: 2, days: [{ id: 'd1', title: '舊的', date: today(EAST) }] }));
+  zone = EAST;
+  assert.equal((await items())[0].text, '就是今天　舊的');
+  assert.equal((await ok('add', { title: '新的', date: today(EAST) })).result.added.id, 'd2');
+  const saved = JSON.parse(fs.readFileSync(FILE(), 'utf8'));
+  assert.deepEqual([saved.timezone, saved.days.length], [WEST, 2]);
 });
 
 test('a damaged file is reported and never overwritten', async () => {
